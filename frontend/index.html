@@ -1033,7 +1033,7 @@ function cemPolicyAgents(events){return new Set(events.filter(isPolicyViolation)
 let cemDeadlines = {};
 async function fetchCEMDeadlines(){
   try{
-    const data = await fetch(API+'/compliance/deadlines?auto_hold=false',{cache:'no-store'}).then(r=>r.json());
+    const response = await apiFetch('/compliance/deadlines?auto_hold=false',{cache:'no-store'}); if(!response.ok) throw new Error('Compliance deadlines request failed: HTTP '+response.status); const data = await response.json();
     (data.deadlines||[]).forEach(d=>{
       const key = d.jurisdiction==='MY'?'pdpa':d.jurisdiction==='SG'?'mgf':d.jurisdiction==='VN'?'vietnam':null;
       if(key) cemDeadlines[key]=d;
