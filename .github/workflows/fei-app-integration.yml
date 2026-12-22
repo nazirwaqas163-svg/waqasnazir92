@@ -1,0 +1,29 @@
+name: FEI Application Integration
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - "main.py"
+      - "audit.py"
+      - "session_store.py"
+      - "qa/**"
+      - ".github/workflows/fei-app-integration.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install application and test dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run application-level FEI checks
+        run: python -m pytest -q qa/test_app_integration.py

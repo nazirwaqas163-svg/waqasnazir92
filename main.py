@@ -2322,9 +2322,31 @@ async def list_agents(limit: int = 100) -> Dict[str, Any]:
     }
 
 @app.get("/agents/isolated")
-async def list_isolated_agents(active_only: bool = True, org_id: Optional[str] = None) -> Dict[str, Any]:
-    """List all currently isolated agents."""
-    records = await _list_agent_isolations(active_only=active_only, org_id=org_id)
+async def list_isolated_agents(
+    active_only: bool = True,
+    org_id: Optional[str] = None,
+    principal: Dict[str, str] = Depends(require_dashboard_access),
+) -> Dict[str, Any]:
+    """List isolated agents within the authenticated principal's tenant.
+
+    Tenant-bound dashboard principals cannot select another organisation via
+    the query string. Global legacy administrators may still supply org_id.
+    """
+    principal_org_id = principal.get("org_id")
+    if principal_org_id:
+        if org_id and org_id != principal_org_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Requested organisation does not match authenticated principal",
+            )
+        effective_org_id = principal_org_id
+    else:
+        effective_org_id = org_id
+
+    records = await _list_agent_isolations(
+        active_only=active_only,
+        org_id=effective_org_id,
+    )
     return {"ok": True, "total": len(records), "isolated_agents": records}
     
 @app.get("/agents/{agent_id}")

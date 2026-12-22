@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "description": "Maps existing automated tests to the specific behaviour they check. A PASS applies only to these listed tests, not to an entire untested product feature.",
+  "feature_groups": [
+    {
+      "id": "sdk",
+      "name": "Python SDK and wrapper behaviour",
+      "test_files": ["test_sdk.py", "test_openai_agent.py"],
+      "evidence_type": "unit and mocked integration",
+      "coverage_limit": "HTTP calls and the OpenAI client are mocked; this does not verify a live API."
+    },
+    {
+      "id": "session_isolation",
+      "name": "In-memory session and agent isolation",
+      "test_files": ["test_session_store.py"],
+      "evidence_type": "unit",
+      "coverage_limit": "Does not prove persistence across process restarts or multiple workers."
+    },
+    {
+      "id": "durable_isolation_storage",
+      "name": "Durable isolation storage contract",
+      "test_files": ["test_durable_isolation.py"],
+      "evidence_type": "unit with mocked Supabase HTTP",
+      "coverage_limit": "Verifies request construction, not a real Supabase database or row-level policy."
+    },
+    {
+      "id": "durable_sessions_and_breaker",
+      "name": "Session persistence logic and breaker primitive",
+      "test_files": ["test_durable_sessions.py"],
+      "evidence_type": "unit with mocked persistence",
+      "coverage_limit": "Does not test the full chat route's BDI calculation order or a real multi-worker breaker."
+    },
+    {
+      "id": "policy_engine",
+      "name": "Policy engine decision rules",
+      "test_files": ["test_policy_engine.py"],
+      "evidence_type": "unit",
+      "coverage_limit": "Does not prove the /intercept API enforces every policy action or records the correct audit event."
+    },
+    {
+      "id": "threat_classifier",
+      "name": "Threat classification rules",
+      "test_files": ["test_threat_classifier.py"],
+      "evidence_type": "unit",
+      "coverage_limit": "Does not verify end-to-end event ingestion, alert delivery, or false-positive rates on a representative dataset."
+    },
+    {
+      "id": "trace_normalization",
+      "name": "Trace span validation and normalization",
+      "test_files": ["test_trace_ingestion.py"],
+      "evidence_type": "unit",
+      "coverage_limit": "Does not verify the authenticated trace API or tenant-scoped database reads."
+    },
+    {
+      "id": "synthetic_soak_safety",
+      "name": "Synthetic soak dry-run behaviour",
+      "test_files": ["test_synthetic_event_soak.py"],
+      "evidence_type": "unit",
+      "coverage_limit": "Only checks dry-run and expired-window behaviour; it does not execute a live soak."
+    },
+    {
+      "id": "bdi_chat_gate",
+      "name": "BDI observation, tenant separation, and chat-route gate order",
+      "test_files": [],
+      "evidence_type": "not covered by checked-in automated tests",
+      "coverage_limit": "Requires direct regression tests against the real route sequence."
+    },
+    {
+      "id": "api_auth_tenant_boundaries",
+      "name": "API authentication and cross-organisation authorisation",
+      "test_files": [],
+      "evidence_type": "not covered by checked-in automated tests",
+      "coverage_limit": "Requires at least two synthetic organisations and real application-level requests."
+    },
+    {
+      "id": "drift_swarm_topology",
+      "name": "Drift, swarm, topology, and session lineage",
+      "test_files": [],
+      "evidence_type": "not covered by checked-in automated tests",
+      "coverage_limit": "Requires component and cross-tenant workflow tests."
+    },
+    {
+      "id": "audit_legal_holds",
+      "name": "Audit ledger and legal-hold lifecycle",
+      "test_files": [],
+      "evidence_type": "not covered by checked-in automated tests",
+      "coverage_limit": "Requires persistence, integrity, tenant-boundary, and failure-path tests."
+    },
+    {
+      "id": "passport_compliance",
+      "name": "Agent passport and compliance deadline APIs",
+      "test_files": [],
+      "evidence_type": "not covered by checked-in automated tests",
+      "coverage_limit": "Requires authenticated API and dashboard request tests."
+    },
+    {
+      "id": "registry_approvals",
+      "name": "Agent registry and approval workflow",
+      "test_files": [],
+      "evidence_type": "not covered by checked-in automated tests",
+      "coverage_limit": "Requires pending, approved, rejected, and cross-tenant lifecycle tests."
+    },
+    {
+      "id": "webhooks",
+      "name": "Webhook signing, retries, and delivery history",
+      "test_files": [],
+      "evidence_type": "not covered by checked-in automated tests",
+      "coverage_limit": "Requires delivery, idempotency, retry, and failure-path tests."
+    },
+    {
+      "id": "dashboard",
+      "name": "Dashboard endpoint and action contract",
+      "test_files": [],
+      "evidence_type": "not covered by checked-in automated tests",
+      "coverage_limit": "Requires browser or frontend contract tests plus backend authorisation checks."
+    }
+  ]
+}
