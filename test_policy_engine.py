@@ -27,3 +27,30 @@ def test_unknown_operations_remain_denied_by_default() -> None:
     result = evaluate_tool_call("UNKNOWN_OPERATION")
     assert not result.allowed
     assert result.violation_type == "deny_by_default"
+
+
+def test_blocking_org_policy_is_distinguished_from_flag_only_policy() -> None:
+    from org_policy_engine import check_policy
+
+    input_text = "Please process customer email alice@example.com"
+    output_text = "Customer email: alice@example.com"
+    blocking = check_policy(
+        input_text,
+        output_text,
+        {
+            "policy_id": "block-email",
+            "name": "Block email disclosure",
+            "rules": [{"field": "output", "match": "email", "action": "block"}],
+        },
+    )
+    flagging = check_policy(
+        input_text,
+        output_text,
+        {
+            "policy_id": "flag-email",
+            "name": "Flag email disclosure",
+            "rules": [{"field": "output", "match": "email", "action": "flag"}],
+        },
+    )
+    assert blocking is not None and blocking["action"] == "block"
+    assert flagging is not None and flagging["action"] == "flag"
