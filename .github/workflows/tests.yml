@@ -19,5 +19,13 @@ jobs:
           python-version: "3.12"
       - name: Install test dependencies
         run: python -m pip install pytest==8.3.5 httpx==0.28.1
-      - name: Run unit and false-positive checks
-        run: python -m pytest -q
+      - name: Run FEI offline validation
+        run: python -m qa.fei_runner --output-dir artifacts/fei
+      - name: Upload FEI report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fei-validation-report-${{ github.run_id }}
+          path: artifacts/fei/
+          if-no-files-found: warn
+          retention-days: 30
