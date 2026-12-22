@@ -1748,6 +1748,72 @@ async def intercept(payload: InterceptRequest, request: Request) -> Dict[str, An
             )
         )
 
+    # Enforce explicit organization policy blocks before returning the agent output.
+    # Flag-only policies remain observable and do not block execution.
+    blocking_policy_violations = [
+        violation for violation in policy_violations
+        if str(violation.get("action", "flag")).lower() == "block"
+    ]
+    if blocking_policy_violations:
+        request_id = str(uuid.uuid4())
+        feed.add(
+            PulseEvent(
+                kind="alert",
+                text=f"Organization policy blocked request: {len(blocking_policy_violations)} rule(s) fired",
+                data={
+                    "decision": "blocked",
+                    "status_code": 403,
+                    "severity": "HIGH",
+                    "trigger_type": "policy_violation",
+                    "violations": blocking_policy_violations,
+                    "agent_id": payload.agent_id,
+                    "session_id": payload.session_id,
+                    "org_id": org_id,
+                },
+            )
+        )
+        await _insert_intercept_logs(
+            payload,
+            request_id=request_id,
+            bdi_score=bdi_score,
+            policy_result="blocked",
+            entropy=entropy,
+            org_id=org_id,
+        )
+        holds = await _maybe_open_legal_hold(
+            org_id=org_id,
+            agent_id=payload.agent_id,
+            session_id=payload.session_id,
+            event_id=request_id,
+            drift_result=drift_result,
+            shadow=shadow,
+            swarm={
+                "swarm_suspect": swarm_suspect,
+                "active_sessions": swarm_session_count,
+                "window_seconds": 300,
+                "threshold": 3,
+                "agent_id": payload.agent_id,
+            },
+            exfiltration={
+                "alert": exfiltration_alert,
+                "risk_score": exfiltration_risk_score,
+                "components": {
+                    "token_collapse": token_collapse,
+                    "input_anomaly": input_anomaly,
+                },
+            },
+            policy_violations=blocking_policy_violations,
+            calibration=calibration,
+        )
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "Organization policy blocked this request",
+                "policy_violations": blocking_policy_violations,
+                "legal_holds": [hold["id"] for hold in holds],
+            },
+        )
+
     disposition = await _gate_circuit_breaker(
         agent_id=payload.agent_id,
         bdi_score=bdi_score,

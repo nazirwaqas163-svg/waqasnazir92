@@ -34,7 +34,11 @@ logger = logging.getLogger(__name__)
 
 F = TypeVar("F", bound=Callable[..., Any])
 
-CIRCUIT_TRIP_STATUS_CODES = frozenset({409, 423, 503})
+CIRCUIT_TRIP_STATUS_CODES = frozenset({403, 409, 423, 503})
+
+
+class PulseProtocolError(RuntimeError):
+    """Raised when the governance API returns an invalid response."""
 
 
 class PulseCircuitTrippedException(Exception):
@@ -133,19 +137,26 @@ class PulseGuard:
             )
 
         if response.status_code >= 400:
+            # Fail-open must never bypass an explicit client/authentication denial.
+            if response.status_code < 500:
+                response.raise_for_status()
             if self.fail_open:
-                logger.warning(
-                    "Pulse intercept returned HTTP %s; fail_open=True, passing through.",
-                    response.status_code,
-                )
+                logger.warning("Pulse backend returned HTTP %s; fail_open=True, passing through.", response.status_code)
                 return output_text
             response.raise_for_status()
 
         try:
             payload = response.json()
-        except json.JSONDecodeError:
-            return output_text
-
+        except (json.JSONDecodeError, ValueError) as exc:
+            if self.fail_open:
+                logger.warning("Pulse returned invalid JSON; fail_open=True, passing through.")
+                return output_text
+            raise PulseProtocolError("Pulse returned an invalid governance response") from exc
+        if not isinstance(payload, dict):
+            if self.fail_open:
+                logger.warning("Pulse returned a non-object response; fail_open=True, passing through.")
+                return output_text
+            raise PulseProtocolError("Pulse governance response must be a JSON object")
         return str(payload.get("output_text", output_text))
 
     def intercept_raw(
@@ -171,6 +182,10 @@ class PulseGuard:
             "output_text": output_text,
             "metadata": meta,
         }
+        if meta.get("bdi_score") is not None:
+            body["bdi_score"] = meta["bdi_score"]
+        if meta.get("entropy") is not None:
+            body["entropy"] = meta["entropy"]
 
         try:
             response = self._client.post(
@@ -194,19 +209,26 @@ class PulseGuard:
             )
 
         if response.status_code >= 400:
+            # Never turn HTTP 4xx authorization or policy denials into an allow.
+            if response.status_code < 500:
+                response.raise_for_status()
             if self.fail_open:
-                logger.warning(
-                    "Pulse intercept returned HTTP %s; fail_open=True, passing through.",
-                    response.status_code,
-                )
+                logger.warning("Pulse backend returned HTTP %s; fail_open=True, passing through.", response.status_code)
                 return PulseResult({"ok": True, "allowed": True, "output_text": output_text})
             response.raise_for_status()
 
         try:
             payload = response.json()
-        except json.JSONDecodeError:
-            return PulseResult({"ok": True, "allowed": True, "output_text": output_text})
-
+        except (json.JSONDecodeError, ValueError) as exc:
+            if self.fail_open:
+                logger.warning("Pulse returned invalid JSON; fail_open=True, passing through.")
+                return PulseResult({"ok": True, "allowed": True, "output_text": output_text})
+            raise PulseProtocolError("Pulse returned an invalid governance response") from exc
+        if not isinstance(payload, dict):
+            if self.fail_open:
+                logger.warning("Pulse returned a non-object response; fail_open=True, passing through.")
+                return PulseResult({"ok": True, "allowed": True, "output_text": output_text})
+            raise PulseProtocolError("Pulse governance response must be a JSON object")
         return PulseResult(payload)
 
     def watch(self, fn: Optional[F] = None, *, metadata: Optional[Dict[str, Any]] = None) -> F | Callable[[F], F]:
@@ -241,10 +263,12 @@ class PulseGuard:
     def _is_circuit_trip(response: httpx.Response) -> bool:
         if response.status_code not in CIRCUIT_TRIP_STATUS_CODES:
             return False
+        # Every 403 is a hard denial; never allow fail_open to bypass it.
+        if response.status_code == 403:
+            return True
         if response.headers.get("x-request-dropped") == "1":
             return True
-        # Isolation is a hard governance block even when FastAPI returns its
-        # usual JSON error body. Never fail open on HTTP 423.
+        # Isolation and conflict denials are hard governance blocks.
         if response.status_code in {409, 423}:
             return True
         if response.status_code == 503 and not response.content:
