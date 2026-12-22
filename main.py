@@ -1731,13 +1731,14 @@ async def intercept(payload: InterceptRequest, request: Request) -> Dict[str, An
         supabase_client=supabase_audit_client,
     )
     if policy_violations:
+        policy_blocked = any(v.get("action") == "block" for v in policy_violations)
         feed.add(
             PulseEvent(
                 kind="alert",
                 text=f"Org policy violation: {len(policy_violations)} rule(s) fired",
                 data={
-                    "decision": "alert",
-                    "status_code": 200,
+                    "decision": "blocked" if policy_blocked else "alert",
+                    "status_code": 403 if policy_blocked else 200,
                     "severity": "HIGH",
                     "trigger_type": "policy_violation",
                     "violations": policy_violations,
@@ -1747,6 +1748,27 @@ async def intercept(payload: InterceptRequest, request: Request) -> Dict[str, An
                 },
             )
         )
+        if policy_blocked:
+            request_id = str(uuid.uuid4())
+            await _insert_intercept_logs(
+                payload,
+                request_id=request_id,
+                bdi_score=bdi_score,
+                policy_result="blocked",
+                entropy=entropy,
+                org_id=org_id,
+            )
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "POLICY_BLOCKED",
+                    "error": "The request was blocked by an organization policy",
+                    "request_id": request_id,
+                    "agent_id": payload.agent_id,
+                    "session_id": payload.session_id,
+                    "policy_violations": policy_violations,
+                },
+            )
 
     disposition = await _gate_circuit_breaker(
         agent_id=payload.agent_id,

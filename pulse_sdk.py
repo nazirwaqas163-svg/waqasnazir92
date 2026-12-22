@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 F = TypeVar("F", bound=Callable[..., Any])
 
-CIRCUIT_TRIP_STATUS_CODES = frozenset({409, 423, 503})
+CIRCUIT_TRIP_STATUS_CODES = frozenset({403, 409, 423, 503})
 
 
 class PulseCircuitTrippedException(Exception):
@@ -210,7 +210,12 @@ class PulseGuard:
         return PulseResult(payload)
 
     def watch(self, fn: Optional[F] = None, *, metadata: Optional[Dict[str, Any]] = None) -> F | Callable[[F], F]:
-        """Decorator that runs intercept() after the wrapped function completes."""
+        """Observe a function after it completes; this is telemetry, not pre-execution protection.
+
+        The wrapped function has already performed its work before /intercept is called.
+        Use an explicit preflight governance integration before side effects when prevention
+        is required. Do not present @watch as an execution-blocking security boundary.
+        """
 
         def decorator(func: F) -> F:
             @functools.wraps(func)
@@ -247,6 +252,12 @@ class PulseGuard:
         # usual JSON error body. Never fail open on HTTP 423.
         if response.status_code in {409, 423}:
             return True
+        if response.status_code == 403:
+            try:
+                detail = response.json().get("detail", {})
+                return isinstance(detail, dict) and detail.get("code") == "POLICY_BLOCKED"
+            except (json.JSONDecodeError, AttributeError):
+                return False
         if response.status_code == 503 and not response.content:
             return True
         return False
