@@ -369,3 +369,66 @@ def test_governance_exception_raised_on_critical(mock_client_cls: MagicMock) -> 
 
     assert exc_info.value.result.threat_level == "CRITICAL"
 
+
+
+# Regression coverage for the SDK governance response contract.
+@pytest.mark.parametrize("status_code", [400, 401, 404])
+@patch("pulse_sdk.httpx.Client")
+def test_fail_open_does_not_bypass_http_4xx(mock_client_cls: MagicMock, status_code: int) -> None:
+    mock_client = _mock_client()
+    response = MagicMock(spec=httpx.Response)
+    response.status_code = status_code
+    response.headers = {}
+    response.raise_for_status.side_effect = httpx.HTTPStatusError("denied", request=MagicMock(), response=response)
+    mock_client.post.return_value = response
+    mock_client_cls.return_value = mock_client
+    guard = PulseGuard("http://127.0.0.1:8000", agent_id="test-agent", fail_open=True)
+    with pytest.raises(httpx.HTTPStatusError):
+        guard.intercept("input", "output")
+
+
+@patch("pulse_sdk.httpx.Client")
+def test_403_policy_denial_is_hard_block_even_when_fail_open(mock_client_cls: MagicMock) -> None:
+    mock_client = _mock_client()
+    response = MagicMock(spec=httpx.Response)
+    response.status_code = 403
+    response.headers = {}
+    response.content = b'{"detail":{"reason":"POLICY_BLOCKED"}}'
+    response.json.return_value = {"detail": {"reason": "POLICY_BLOCKED"}}
+    mock_client.post.return_value = response
+    mock_client_cls.return_value = mock_client
+    guard = PulseGuard("http://127.0.0.1:8000", agent_id="test-agent", fail_open=True)
+    with pytest.raises(PulseCircuitTrippedException) as exc_info:
+        guard.intercept("input", "output")
+    assert exc_info.value.status_code == 403
+
+
+@pytest.mark.parametrize("payload", [None, ["unexpected"], "not-json"])
+@patch("pulse_sdk.httpx.Client")
+def test_malformed_governance_response_fails_closed(mock_client_cls: MagicMock, payload: object) -> None:
+    from pulse_sdk import PulseProtocolError
+    mock_client = _mock_client()
+    response = MagicMock(spec=httpx.Response)
+    response.status_code = 200
+    response.headers = {}
+    if payload == "not-json":
+        response.json.side_effect = ValueError("invalid JSON")
+    else:
+        response.json.return_value = payload
+    mock_client.post.return_value = response
+    mock_client_cls.return_value = mock_client
+    guard = PulseGuard("http://127.0.0.1:8000", agent_id="test-agent", fail_open=False)
+    with pytest.raises(PulseProtocolError):
+        guard.intercept("input", "output")
+
+
+@patch("pulse_sdk.httpx.Client")
+def test_intercept_forwards_bdi_and_entropy(mock_client_cls: MagicMock) -> None:
+    mock_client = _mock_client()
+    mock_client.post.return_value = _ok_response()
+    mock_client_cls.return_value = mock_client
+    guard = PulseGuard("http://127.0.0.1:8000", agent_id="test-agent")
+    guard.intercept("input", "output", metadata={"bdi_score": 0.7, "entropy": 0.2})
+    body = mock_client.post.call_args.kwargs["json"]
+    assert body["bdi_score"] == 0.7
+    assert body["entropy"] == 0.2
