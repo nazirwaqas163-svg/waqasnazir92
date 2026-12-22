@@ -74,3 +74,17 @@ def test_isolated_agent_list_is_scoped_to_authenticated_principal(client, monkey
         "Tenant boundary failure: authenticated principal is org-a, "
         f"but isolation query used org_id={observed.get('org_id')!r}."
     )
+
+def test_isolated_agent_list_rejects_cross_tenant_query(client, monkeypatch) -> None:
+    _set_admin_key(monkeypatch, org_id="org-a")
+
+    async def fake_list(*, active_only=True, org_id=None):
+        return []
+
+    monkeypatch.setattr(main, "_list_agent_isolations", fake_list)
+    response = client.get(
+        "/agents/isolated?org_id=org-b",
+        headers={"X-Admin-API-Key": "fei-test-admin-key"},
+    )
+
+    assert response.status_code == 403
