@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
+from webhook_security import resolve_webhook_target
 
 logger = logging.getLogger(__name__)
 WEBHOOK_TIMEOUT = 10.0
@@ -51,10 +52,12 @@ async def _deliver_once(
     delivery_id: str,
 ) -> Tuple[bool, Optional[int], Optional[str]]:
     try:
+        target, tls_name, host_header = await resolve_webhook_target(url)
         response = await client.post(
-            url,
-            content=body,
+            target, content=body, follow_redirects=False,
+            extensions={"sni_hostname": tls_name},
             headers={
+                "Host": host_header,
                 "Content-Type": "application/json",
                 "X-Pulse-Signature": signature,
                 "X-Pulse-Event": event_type,
@@ -64,7 +67,7 @@ async def _deliver_once(
             timeout=WEBHOOK_TIMEOUT,
         )
         return response.status_code < 300, response.status_code, None if response.status_code < 300 else f"http_{response.status_code}"
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, ValueError) as exc:
         logger.warning("Webhook delivery transport failed: type=%s", type(exc).__name__)
         return False, None, type(exc).__name__
 
@@ -82,7 +85,7 @@ async def _deliver_with_retry(
     attempts = 0
     response_status: Optional[int] = None
     error: Optional[str] = None
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as client:
         for attempt in range(1, WEBHOOK_MAX_RETRIES + 1):
             attempts = attempt
             delivered, response_status, error = await _deliver_once(

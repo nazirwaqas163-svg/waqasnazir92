@@ -29,7 +29,7 @@ from embeddings import embed_texts, novelty_score
 from compliance_report import compliance_store
 from policy_engine import PolicyEvaluation, evaluate_tool_call
 from pulse_feed import PulseEvent, PulseFeed
-from session_store import session_store
+from session_store import session_store, SessionOwnershipError
 from refusal import detect_refusal
 from synthesis_engine import forensic_auditor, synthesis_runner
 from drift import drift_engine
@@ -45,6 +45,7 @@ from incident_report import assemble_evidence_package, render_incident_pdf
 from trace_ingestion import normalize_span
 from evaluation_service import SUPPORTED_EVALUATORS, evaluate_case
 from governance_gate import decide, arguments_digest, canonical_arguments
+from webhook_security import resolve_webhook_target
 from agent_credentials import issue_token, verify_token
 
 APP_NAME = "pulse-proxy"
@@ -296,7 +297,7 @@ async def protect_sensitive_routes(request: Request, call_next):
                     pass
                 else:
                     query_allowed = (
-                        method == "GET" and path in {"/org/policies", "/webhooks", "/webhooks/deliveries", "/agents/isolated"}
+                        method == "GET" and path in {"/org/policies", "/webhooks", "/webhooks/deliveries", "/agents/isolated", "/admin/authorization-ledger/integrity"}
                     ) or (method == "DELETE" and bool(re.fullmatch(r"/(?:org/policies|webhooks)/[^/]+", path)))
                     body_allowed = (
                         method == "POST" and (
@@ -517,12 +518,14 @@ async def _record_agent_session_turn(
                 output_text=output_text,
             )
             return float(state["bdi_score"]), int(state["turn_count"])
+        except SessionOwnershipError as exc:
+            raise HTTPException(status_code=409, detail="Session belongs to another agent") from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail="Durable session state is unavailable") from exc
-    return (
-        session_store.record_turn(session_id, agent_id, input_text, output_text, org_id=org_id),
-        None,
-    )
+    try:
+        return (session_store.record_turn(session_id, agent_id, input_text, output_text, org_id=org_id), None)
+    except SessionOwnershipError as exc:
+        raise HTTPException(status_code=409, detail="Session belongs to another agent") from exc
 
 
 async def _active_sessions_for_agent(agent_id: str, org_id: str) -> List[str]:
@@ -1618,6 +1621,20 @@ async def create_agent_token(payload: AgentTokenRequest, admin: Dict[str, str] =
     return {"token": token, "expires_in": payload.ttl_seconds}
 
 
+@app.get("/admin/authorization-ledger/integrity")
+async def authorization_ledger_integrity(
+    org_id: str = Query(min_length=1, max_length=256),
+    max_rows: int = Query(default=10000, ge=1, le=100000),
+    admin: Dict[str, str] = Depends(require_admin),
+) -> Dict[str, Any]:
+    if admin.get("org_id") and admin["org_id"] != org_id:
+        raise HTTPException(status_code=403, detail="Organization scope mismatch")
+    try:
+        return await supabase_audit_client.verify_authorization_ledger(org_id=org_id, max_rows=max_rows)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail="Authorization ledger unavailable") from exc
+
+
 @app.post("/v1/authorize")
 async def authorize_action(payload: AuthorizationRequest, request: Request) -> Dict[str, Any]:
     """Authorize a tool action before the caller executes it."""
@@ -1647,21 +1664,34 @@ async def authorize_action(payload: AuthorizationRequest, request: Request) -> D
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail="Authorization storage is unavailable") from exc
     request_id = str(uuid.uuid4())
+    decision = {
+        "agent_id": payload.agent_id, "agent_version": payload.agent_version,
+        "operation": payload.operation.strip().upper(), "tool_name": payload.tool_name,
+        "arguments_sha256": digest, "status": "allowed" if status == 200 else "blocked",
+        "reason": reason, "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        receipt = await supabase_audit_client.append_authorization(
+            org_id=org_id, event_id=request_id, decision=decision
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail="Authorization audit is unavailable") from exc
+    # Legacy event feed remains available for dashboard monitoring.
     try:
         recorded = await supabase_audit_client.insert_ai_event(
-            event_id=request_id, timestamp=datetime.now(timezone.utc).isoformat(),
-            agent_id=payload.agent_id,
-            action=f"authorize:{payload.agent_version}:{payload.operation.strip().upper()}:{payload.tool_name}",
+            event_id=request_id, timestamp=decision["timestamp"], agent_id=payload.agent_id,
+            action=f"authorize:{payload.agent_version}:{decision['operation']}:{payload.tool_name}",
             input_text=f"sha256:{digest}", output_text=reason, bdi_score=None,
-            policy_result="allowed" if status == 200 else "blocked", org_id=org_id,
+            policy_result=decision["status"], org_id=org_id,
         )
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="Authorization audit is unavailable") from exc
-    if not recorded:
-        raise HTTPException(status_code=503, detail="Authorization audit is unavailable")
+        if not recorded:
+            logger.warning("Legacy authorization event feed write failed")
+    except Exception:
+        logger.exception("Legacy authorization event feed write failed")
     if status != 200:
         raise HTTPException(status_code=status, detail={"reason": reason, "request_id": request_id})
-    return {"allowed": True, "request_id": request_id, "arguments_sha256": digest}
+    return {"allowed": True, "request_id": request_id, "arguments_sha256": digest,
+            "ledger_sequence": receipt["ledger_sequence"], "ledger_hash": receipt["row_hash"]}
 
 
 @app.post("/intercept")
@@ -2619,6 +2649,10 @@ class WebhookRegistrationRequest(BaseModel):
 @app.post("/webhooks")
 async def register_webhook(payload: WebhookRegistrationRequest, _admin: None = Depends(require_admin)) -> Dict[str, Any]:
     """Register a webhook URL to receive signed alert events."""
+    try:
+        await resolve_webhook_target(payload.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     supported_events = {"legal_hold.opened", "evaluation.release_gate_failed"}
     events = payload.events or ["legal_hold.opened"]
     unknown_events = sorted(set(events) - supported_events)

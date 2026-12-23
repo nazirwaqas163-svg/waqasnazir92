@@ -36,7 +36,9 @@ def evaluate_case(case: Dict[str, Any]) -> Dict[str, Any]:
             parsed = json.loads(actual) if isinstance(actual, str) else actual
             value = parsed
             for part in str(field or "").split("."):
-                value = value[part] if isinstance(value, dict) else None
+                if not part or not isinstance(value, dict) or part not in value:
+                    raise KeyError(part)
+                value = value[part]
             passed = value == expected
             reason = "JSON field matches expected value." if passed else "JSON field does not match expected value."
         except (json.JSONDecodeError, TypeError, KeyError):

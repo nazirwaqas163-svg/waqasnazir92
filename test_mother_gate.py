@@ -81,14 +81,16 @@ def test_authorization_requires_audit_and_matching_token(monkeypatch):
     monkeypatch.setattr(main, "SHADOW_MODE", False)
     monkeypatch.setattr(main, "get_org_id_for_request", AsyncMock(return_value="a"))
     monkeypatch.setattr(main, "decide", AsyncMock(return_value=(200, "Authorized")))
-    audit = AsyncMock(return_value=False)
-    monkeypatch.setattr(main.supabase_audit_client, "insert_ai_event", audit)
+    audit = AsyncMock(side_effect=RuntimeError("offline"))
+    monkeypatch.setattr(main.supabase_audit_client, "append_authorization", audit)
+    monkeypatch.setattr(main.supabase_audit_client, "insert_ai_event", AsyncMock(return_value=True))
     token = issue_token(SECRET, org_id="a", agent_id="bot", agent_version="1", ttl=60)
     payload = dict(agent_id="bot", agent_version="1", operation="READ", tool_name="records", arguments={})
     client = TestClient(main.app)
     assert client.post("/v1/authorize", json=payload).status_code == 401
     assert client.post("/v1/authorize", json=payload, headers={"x-agent-token": token}).status_code == 503
-    audit.return_value = True
+    audit.side_effect = None
+    audit.return_value = {"ledger_sequence": 1, "row_hash": "abc"}
     response = client.post("/v1/authorize", json=payload, headers={"x-agent-token": token})
     assert response.status_code == 200
     assert response.json()["allowed"] is True

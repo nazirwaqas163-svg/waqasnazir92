@@ -65,6 +65,10 @@ def _normalized_char_entropy(text: str) -> float:
     return ent / max_ent if max_ent > 0 else 0.0
 
 
+class SessionOwnershipError(RuntimeError):
+    """A session is already bound to another agent."""
+
+
 @dataclass
 class SessionState:
     session_id: str
@@ -193,6 +197,8 @@ class SessionStore:
                 self._sessions[key] = SessionState(
                     session_id=session_id, agent_id=agent_id
                 )
+            if self._sessions[key].agent_id != agent_id:
+                raise SessionOwnershipError("Session belongs to another agent")
             return self._sessions[key].record_turn(input_text, output_text)
 
     def active_sessions_for_agent(

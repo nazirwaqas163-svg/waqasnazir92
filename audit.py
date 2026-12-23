@@ -141,6 +141,61 @@ class SupabaseAuditClient:
             logger.exception("Failed to insert into %s", table)
             return False
 
+    async def append_authorization(self, *, org_id: str, event_id: str, decision: Dict[str, Any]) -> Dict[str, Any]:
+        """Append a decision atomically and verify the database's returned hash."""
+        if not self.configured:
+            raise RuntimeError("Authorization ledger is not configured")
+        payload = json.dumps({**decision, "org_id": org_id, "event_id": event_id},
+                             sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        try:
+            async with httpx.AsyncClient(timeout=SUPABASE_TIMEOUT) as client:
+                response = await client.post(
+                    f"{self.url}/rest/v1/rpc/pulse_append_authorization",
+                    headers={**self._headers(), "prefer": "return=representation"},
+                    json={"p_org_id": org_id, "p_event_id": event_id, "p_payload": payload},
+                )
+                response.raise_for_status()
+                rows = response.json()
+            if not isinstance(rows, list) or len(rows) != 1:
+                raise ValueError("Invalid ledger response")
+            row = rows[0]
+            previous = row["previous_hash"]
+            expected = hashlib.sha256((previous + "\n" + payload).encode("utf-8")).hexdigest()
+            if not isinstance(row["ledger_sequence"], int) or row["ledger_sequence"] < 1 or row["row_hash"] != expected:
+                raise ValueError("Invalid ledger receipt")
+            return row
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            raise RuntimeError("Authorization ledger is unavailable") from exc
+
+    async def verify_authorization_ledger(self, *, org_id: str, max_rows: int = 10000) -> Dict[str, Any]:
+        if not self.configured:
+            raise RuntimeError("Authorization ledger is not configured")
+        previous, expected_sequence, checked = GENESIS_HASH, 1, 0
+        try:
+            async with httpx.AsyncClient(timeout=SUPABASE_TIMEOUT) as client:
+                while checked < max_rows:
+                    response = await client.get(
+                        f"{self.url}/rest/v1/authorization_ledger", headers=self._headers(),
+                        params={"org_id": f"eq.{org_id}", "ledger_sequence": f"gte.{expected_sequence}",
+                                "select": "ledger_sequence,payload,previous_hash,row_hash",
+                                "order": "ledger_sequence.asc", "limit": str(min(500, max_rows - checked))},
+                    )
+                    response.raise_for_status()
+                    rows = response.json()
+                    if not isinstance(rows, list):
+                        raise ValueError("Invalid ledger response")
+                    if not rows:
+                        return {"verified": True, "complete": True, "rows_checked": checked}
+                    for row in rows:
+                        digest = hashlib.sha256((previous + "\n" + row["payload"]).encode("utf-8")).hexdigest()
+                        if row["ledger_sequence"] != expected_sequence or row["previous_hash"] != previous or row["row_hash"] != digest:
+                            return {"verified": False, "complete": False, "rows_checked": checked,
+                                    "first_invalid_sequence": row.get("ledger_sequence")}
+                        previous, expected_sequence, checked = digest, expected_sequence + 1, checked + 1
+            return {"verified": True, "complete": False, "rows_checked": checked}
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            raise RuntimeError("Authorization ledger verification unavailable") from exc
+
     async def insert_audit_log(
         self,
         *,
@@ -430,7 +485,8 @@ class SupabaseAuditClient:
             state = SessionState.from_persisted_dict(row) if row else SessionState(
                 session_id=session_id, agent_id=agent_id
             )
-            state.agent_id = agent_id
+            if state.agent_id != agent_id:
+                raise SessionOwnershipError("Session belongs to another agent")
             score = state.record_turn(input_text, output_text)
             saved = await self.write_agent_session(
                 org_id=org_id,

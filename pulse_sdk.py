@@ -273,6 +273,15 @@ class PulseGuard:
         """Decorator that runs intercept() after the wrapped function completes."""
 
         def decorator(func: F) -> F:
+            if inspect.iscoroutinefunction(func):
+                @functools.wraps(func)
+                async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+                    result = await func(*args, **kwargs)
+                    await asyncio.to_thread(self.intercept, self._serialize_input(args, kwargs),
+                                            self._serialize_output(result),
+                                            metadata={**(metadata or {}), "function": func.__name__})
+                    return result
+                return async_wrapper  # type: ignore[return-value]
             @functools.wraps(func)
             def wrapper(*args: Any, **kwargs: Any) -> Any:
                 result = func(*args, **kwargs)
