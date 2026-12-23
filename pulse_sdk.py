@@ -132,6 +132,8 @@ class PulseGuard:
                 detail=detail,
             )
 
+        if response.status_code in {401, 403}:
+            response.raise_for_status()
         if response.status_code >= 400:
             if self.fail_open:
                 logger.warning(
@@ -143,9 +145,11 @@ class PulseGuard:
 
         try:
             payload = response.json()
-        except json.JSONDecodeError:
-            return output_text
+        except json.JSONDecodeError as exc:
+            raise ValueError("Invalid Pulse response") from exc
 
+        if payload.get("allowed") is False:
+            raise PulseCircuitTrippedException("Request denied", status_code=403, detail=payload)
         return str(payload.get("output_text", output_text))
 
     def intercept_raw(
@@ -193,6 +197,8 @@ class PulseGuard:
                 detail=detail,
             )
 
+        if response.status_code in {401, 403}:
+            response.raise_for_status()
         if response.status_code >= 400:
             if self.fail_open:
                 logger.warning(
@@ -204,8 +210,8 @@ class PulseGuard:
 
         try:
             payload = response.json()
-        except json.JSONDecodeError:
-            return PulseResult({"ok": True, "allowed": True, "output_text": output_text})
+        except json.JSONDecodeError as exc:
+            raise ValueError("Invalid Pulse response") from exc
 
         return PulseResult(payload)
 

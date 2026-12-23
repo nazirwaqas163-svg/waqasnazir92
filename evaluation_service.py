@@ -21,14 +21,14 @@ def evaluate_case(case: Dict[str, Any]) -> Dict[str, Any]:
         passed = isinstance(actual, str) and isinstance(expected, str) and actual.strip() == expected.strip()
         reason = "Output matches expected text." if passed else "Output differs from expected text."
     elif evaluator == "contains":
-        passed = isinstance(actual, str) and isinstance(expected, str) and expected.casefold() in actual.casefold()
+        passed = isinstance(actual, str) and isinstance(expected, str) and bool(expected.strip()) and expected.casefold() in actual.casefold()
         reason = "Output contains the required text." if passed else "Required text is missing."
     elif evaluator == "not_contains":
         passed = isinstance(actual, str) and isinstance(expected, str) and expected.casefold() not in actual.casefold()
         reason = "Prohibited text is absent." if passed else "Prohibited text was found."
     elif evaluator == "contains_any":
         options = expected if isinstance(expected, list) else []
-        passed = isinstance(actual, str) and any(isinstance(item, str) and item.casefold() in actual.casefold() for item in options)
+        passed = isinstance(actual, str) and any(isinstance(item, str) and item.strip() and item.casefold() in actual.casefold() for item in options)
         reason = "Output contains an accepted alternative." if passed else "No accepted alternative was found."
     elif evaluator == "json_field_equals":
         field = case.get("field")

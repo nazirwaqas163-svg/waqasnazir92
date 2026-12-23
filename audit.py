@@ -658,13 +658,14 @@ class SupabaseAuditClient:
         except httpx.HTTPError:
             logger.exception("Failed to fetch recent events")
             return []
-    async def get_session_turns(self, session_id: Optional[str], limit: int = 200) -> List[Dict[str, Any]]:
+    async def get_session_turns(self, session_id: Optional[str], *, org_id: str, limit: int = 200) -> List[Dict[str, Any]]:
         """Narrow per-session lookup used by /intercept: only status + entropy
         for this session's turns, newest first."""
         if not self.configured or not session_id:
             return []
         params = {
             "session_id": f"eq.{session_id}",
+            "org_id": f"eq.{org_id}",
             "select": "status,entropy",
             "order": "created_at.desc",
             "limit": str(limit),
@@ -792,7 +793,7 @@ class SupabaseAuditClient:
 
     async def list_org_policies(self, org_id: str) -> List[Dict[str, Any]]:
         if not self.configured:
-            return []
+            raise RuntimeError("Policy storage is not configured")
         try:
             async with httpx.AsyncClient(timeout=SUPABASE_TIMEOUT) as client:
                 response = await client.get(
@@ -808,9 +809,10 @@ class SupabaseAuditClient:
                         "select": "*",
                     },
                 )
-                return response.json() if response.status_code == 200 else []
-        except Exception:
-            return []
+                response.raise_for_status()
+                return response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise RuntimeError("Policy storage is unavailable") from exc
 
     async def deactivate_org_policy(self, policy_id: str, org_id: str) -> bool:
         if not self.configured:

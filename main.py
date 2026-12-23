@@ -1665,7 +1665,7 @@ async def intercept(payload: InterceptRequest, request: Request) -> Dict[str, An
         else _calculate_shannon_entropy(payload.input_text)
     )
 
-    session_turns = await supabase_audit_client.get_session_turns(payload.session_id)
+    session_turns = await supabase_audit_client.get_session_turns(payload.session_id, org_id=org_id)
     policy_blocked_turns = sum(1 for e in session_turns if e.get("status") == "blocked")
     policy_total_turns = len(session_turns)
 
@@ -1724,12 +1724,15 @@ async def intercept(payload: InterceptRequest, request: Request) -> Dict[str, An
     # Load org policies and check input text against them.
     # Organization scope comes from a verified key, unless anonymous demo is explicitly enabled.
     # ------------------------------------------------------------------
-    policy_violations = await evaluate_org_policies(
-        input_text=payload.input_text,
-        output_text=payload.output_text,
-        org_id=org_id,
-        supabase_client=supabase_audit_client,
-    )
+    try:
+        policy_violations = await evaluate_org_policies(
+            input_text=payload.input_text,
+            output_text=payload.output_text,
+            org_id=org_id,
+            supabase_client=supabase_audit_client,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail="Organization policy storage is unavailable") from exc
     if policy_violations:
         feed.add(
             PulseEvent(
@@ -1747,6 +1750,18 @@ async def intercept(payload: InterceptRequest, request: Request) -> Dict[str, An
                 },
             )
         )
+
+    blocking_violations = [v for v in policy_violations if v.get("action") == "block"]
+    if blocking_violations and not SHADOW_MODE:
+        request_id = str(uuid.uuid4())
+        await _insert_intercept_logs(
+            payload, request_id=request_id, bdi_score=bdi_score,
+            policy_result="blocked", entropy=entropy, org_id=org_id,
+        )
+        raise HTTPException(status_code=403, detail={
+            "error": "Organization policy blocked the request",
+            "request_id": request_id, "policy_violations": blocking_violations,
+        })
 
     disposition = await _gate_circuit_breaker(
         agent_id=payload.agent_id,
@@ -3418,11 +3433,13 @@ async def agent_passport(
 import hashlib as _hashlib
 import hmac as _hmac
 
-VIEWER_SECRET = os.getenv("PULSE_VIEWER_SECRET", "pulse-viewer-secret-change-in-prod")
+VIEWER_SECRET = os.getenv("PULSE_VIEWER_SECRET", "")
 VIEWER_TTL_SECONDS = int(os.getenv("PULSE_VIEWER_TTL", "86400"))  # 24 hours
 
 
 def _generate_viewer_token(hold_id: str) -> str:
+    if not VIEWER_SECRET:
+        raise HTTPException(status_code=503, detail="Viewer signing secret is not configured")
     expires = int(time.time()) + VIEWER_TTL_SECONDS
     payload = f"{hold_id}:{expires}"
     sig = _hmac.new(VIEWER_SECRET.encode(), payload.encode(), _hashlib.sha256).hexdigest()
@@ -3430,6 +3447,8 @@ def _generate_viewer_token(hold_id: str) -> str:
 
 
 def _verify_viewer_token(hold_id: str, token: str) -> bool:
+    if not VIEWER_SECRET:
+        return False
     try:
         expires_str, sig = token.split(":", 1)
         expires = int(expires_str)
