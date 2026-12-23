@@ -81,3 +81,21 @@ def test_ledger_rejects_tampered_receipt():
         with pytest.raises(RuntimeError):
             asyncio.run(SupabaseAuditClient("https://db.test", "key").append_authorization(
                 org_id="a", event_id="00000000-0000-0000-0000-000000000001", decision={}))
+
+
+def test_missing_breaker_fails_closed():
+    original = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=[]))
+    with patch("audit.httpx.AsyncClient", side_effect=lambda **kw: original(transport=transport)):
+        with pytest.raises(RuntimeError):
+            asyncio.run(SupabaseAuditClient("https://db.test", "key").get_circuit_breaker_state())
+
+
+def test_policy_reads_continue_past_first_page():
+    original = httpx.AsyncClient
+    def handle(request):
+        offset = int(request.url.params["offset"])
+        return httpx.Response(200, json=([{"policy_id": str(offset)}] if offset < 2 else []))
+    with patch("audit.httpx.AsyncClient", side_effect=lambda **kw: original(transport=httpx.MockTransport(handle))):
+        policies = asyncio.run(SupabaseAuditClient("https://db.test", "key").list_org_policies("a"))
+    assert [p["policy_id"] for p in policies] == ["0", "1"]

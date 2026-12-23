@@ -852,21 +852,23 @@ class SupabaseAuditClient:
             raise RuntimeError("Policy storage is not configured")
         try:
             async with httpx.AsyncClient(timeout=SUPABASE_TIMEOUT) as client:
-                response = await client.get(
-                    f"{self.url}/rest/v1/org_policies",
-                    headers={
-                        "apikey": self.key or "",
-                        "authorization": f"Bearer {self.key}",
-                    },
-                    params={
-                        "org_id": f"eq.{org_id}",
-                        "active": "eq.true",
-                        "order": "created_at.asc",
-                        "select": "*",
-                    },
-                )
-                response.raise_for_status()
-                return response.json()
+                policies = []
+                while len(policies) < 10000:
+                    response = await client.get(
+                        f"{self.url}/rest/v1/org_policies",
+                        headers={"apikey": self.key or "", "authorization": f"Bearer {self.key}"},
+                        params={"org_id": f"eq.{org_id}", "active": "eq.true",
+                                "order": "created_at.asc,policy_id.asc", "select": "*",
+                                "offset": str(len(policies)), "limit": "500"},
+                    )
+                    response.raise_for_status()
+                    rows = response.json()
+                    if not isinstance(rows, list):
+                        raise ValueError("Invalid policy response")
+                    if not rows:
+                        return policies
+                    policies.extend(rows)
+                raise RuntimeError("Policy count exceeds the safe verification limit")
         except (httpx.HTTPError, ValueError) as exc:
             raise RuntimeError("Policy storage is unavailable") from exc
 
@@ -1359,10 +1361,9 @@ class SupabaseAuditClient:
                 )
                 response.raise_for_status()
                 rows = response.json()
-                return rows[0] if rows else {
-                    "singleton_id": True, "state": "closed", "reason": "initial state",
-                    "bdi_score": 0.0, "entropy": 0.0, "opened_at": None,
-                }
+                if not rows:
+                    raise RuntimeError("Durable circuit-breaker state is missing")
+                return rows[0]
         except Exception as exc:
             raise RuntimeError("Could not read durable circuit-breaker state") from exc
 
