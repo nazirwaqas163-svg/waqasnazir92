@@ -713,9 +713,12 @@ class SupabaseAuditClient:
         return None
 
     async def get_recent_events(
-        self, limit: int = 500, since_iso: Optional[str] = None, org_id: Optional[str] = None
+        self, limit: int = 500, since_iso: Optional[str] = None, org_id: Optional[str] = None,
+        strict: bool = False
     ) -> List[Dict[str, Any]]:
         if not self.configured:
+            if strict:
+                raise RuntimeError("Event storage is not configured")
             return []
         params = {
             "order": "created_at.desc",
@@ -739,8 +742,16 @@ class SupabaseAuditClient:
                     headers={"apikey": self.key or "", "authorization": f"Bearer {self.key}"},
                     params=params,
                 )
+                if strict:
+                    response.raise_for_status()
+                    rows = response.json()
+                    if not isinstance(rows, list):
+                        raise ValueError("Invalid event response")
+                    return rows
                 return response.json() if response.status_code == 200 else []
-        except httpx.HTTPError:
+        except (httpx.HTTPError, ValueError) as exc:
+            if strict:
+                raise RuntimeError("Event storage is unavailable") from exc
             logger.exception("Failed to fetch recent events")
             return []
     async def get_session_turns(self, session_id: Optional[str], *, org_id: str, limit: int = 200) -> List[Dict[str, Any]]:

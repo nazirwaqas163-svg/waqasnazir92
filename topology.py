@@ -56,6 +56,15 @@ def build_topology(
     edges: List[Dict[str, Any]] = []
     edge_seen: set = set()
 
+    # Include registered agents even before their first observed event.
+    for agent in agents or []:
+        aid = agent.get("agent_id")
+        if aid:
+            agent_nodes.setdefault(aid, {
+                "id": f"agent:{aid}", "label": aid, "type": "agent",
+                "agent_id": aid, "registered": True, "events": 0, "blocked": 0,
+            })
+
     for e in events:
         aid = e.get("agent_id") or "unknown"
         sid = e.get("session_id")
@@ -118,7 +127,7 @@ def build_topology(
         sn["risk_band"] = _session_band(sn)
 
     for an in agent_nodes.values():
-        an["risk_band"] = _agent_band(an)
+        an["risk_band"] = _agent_band(an) if an["events"] else "unknown"
 
     nodes = list(agent_nodes.values()) + list(session_nodes.values())
     return {

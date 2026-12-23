@@ -2632,6 +2632,17 @@ async def list_org_policies(org_id: str, _admin: None = Depends(require_admin)) 
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
+
+@app.get("/v1/org/policies")
+async def workspace_policies(request: Request) -> Dict[str, Any]:
+    """Read policies for the organization identified by the workspace key."""
+    org_id = await get_org_id_for_request(request)
+    try:
+        policies = await supabase_audit_client.list_org_policies(org_id=org_id)
+        return {"org_id": org_id, "policies": policies, "total": len(policies)}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail="Policy storage is unavailable") from exc
+
 @app.delete("/org/policies/{policy_id}")
 async def delete_org_policy(policy_id: str, org_id: str, _admin: None = Depends(require_admin)) -> Dict[str, Any]:
     """Deactivate a policy (soft delete)."""
@@ -3024,6 +3035,20 @@ async def topology(limit: int = 500) -> Dict[str, Any]:
     agents = await supabase_audit_client.list_agents(limit=500)
     graph = build_topology(events, agents=agents, drift_lookup=drift_engine.get_drift)
     return {"ok": True, **graph}
+
+
+@app.get("/v1/topology")
+async def workspace_topology(request: Request, limit: int = Query(500, ge=1, le=500)) -> Dict[str, Any]:
+    """Build a workspace graph using only that workspace's records."""
+    org_id = await get_org_id_for_request(request)
+    try:
+        events = await supabase_audit_client.get_recent_events(limit=limit, org_id=org_id, strict=True)
+        versions = await supabase_audit_client.list_agent_governance_versions(org_id=org_id, limit=500)
+        isolations = await supabase_audit_client.list_agent_isolations(org_id=org_id, active_only=True)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail="Workspace topology is unavailable") from exc
+    graph = build_topology(events, agents=versions)
+    return {"org_id": org_id, **graph, "isolated_agent_ids": [row["agent_id"] for row in isolations]}
 
 @app.get("/ai_events/recent")
 async def ai_events_recent(request: Request, limit: int = 500) -> Dict[str, Any]:

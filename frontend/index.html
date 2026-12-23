@@ -545,6 +545,9 @@ button:disabled{cursor:not-allowed;opacity:.6}
   <button class="nav-btn" title="Investigate" aria-label="Investigate" data-section="investigate"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg></span><span>Investigate</span></button>
   <button class="nav-btn" title="Governance" aria-label="Governance" data-section="governance"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5v8l-9 5-9-5V8z"/><path d="m8.5 12 2.3 2.3 4.7-4.8"/></svg></span><span>Governance</span></button>
   <div style="flex:1"></div>
+   <button class="nav-btn" title="Mother Brain" aria-label="Mother Brain" data-view="mother"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7v5c0 5 4 8 8 10 4-2 8-5 8-10V7z"/><path d="m8 12 3 3 5-6"/></svg></span><span>Mother Brain</span></button>
+   <button class="nav-btn" title="Topology" aria-label="Topology" data-view="topology-live"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M12 7v5M5 16v-4h14v4"/></svg></span><span>Topology</span></button>
+   <button class="nav-btn" title="Policies" aria-label="Policies" data-view="policies"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18H6zM9 8h6M9 12h6M9 16h4"/></svg></span><span>Policies</span></button>
   <button class="nav-btn" title="Settings" aria-label="Settings" data-section="settings"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19 13.5a1.7 1.7 0 0 0 .3 1.8l.1.1-1.6 2.8-.2-.1a1.7 1.7 0 0 0-1.8.3l-.1.1h-3.3l-.1-.2a1.7 1.7 0 0 0-1.5-1l-.2.1-2.8-1.6.1-.2a1.7 1.7 0 0 0-.3-1.8l-.1-.1v-3.3l.2-.1a1.7 1.7 0 0 0 1-1.5l-.1-.2 1.6-2.8.2.1a1.7 1.7 0 0 0 1.8-.3l.1-.1h3.3l.1.2a1.7 1.7 0 0 0 1.5 1l.2-.1 2.8 1.6-.1.2a1.7 1.7 0 0 0 .3 1.8l.1.1z"/></svg></span><span>Settings</span></button>
 </div>
 
@@ -587,6 +590,12 @@ button:disabled{cursor:not-allowed;opacity:.6}
           <p data-guided>Review agent health, trace requests, and see how services connect.</p><p data-technical>Open inventory, trace spans, or the topology graph.</p>
           <div class="home-actions"><button type="button" onclick="switchView('agents','monitor')">View agents →</button><button type="button" onclick="switchView('topology-live','monitor')">Topology →</button></div>
         </article>
+      </div>
+      <div class="home-eyebrow" style="margin:20px 0 10px">Governance controls</div>
+      <div class="home-grid">
+        <article class="home-card"><h2>Mother Brain</h2><p>Review decisions made before protected actions.</p><div class="home-actions"><button type="button" onclick="switchView('mother')">View decisions →</button></div></article>
+        <article class="home-card"><h2>Topology</h2><p>See registered agents, sessions and their connections.</p><div class="home-actions"><button type="button" onclick="switchView('topology-live')">View topology →</button></div></article>
+        <article class="home-card"><h2>Policies</h2><p>See the active rules for your workspace.</p><div class="home-actions"><button type="button" onclick="switchView('policies')">View policies →</button></div></article>
       </div>
       <article class="home-card">
         <div class="home-eyebrow">New here? Start with these three steps</div><div class="home-steps">
@@ -856,7 +865,7 @@ button:disabled{cursor:not-allowed;opacity:.6}
 
     <section class="ledger" id="view-mother" style="display:none" aria-labelledby="mother-title">
       <div class="tbl-head-row"><div><h2 id="mother-title">Mother Brain decisions</h2>
-        <p class="kpi-sub">Review protected actions and why they were allowed or blocked.</p></div>
+        <p class="kpi-sub">Mother Brain checks protected actions against governance rules and records why they were allowed or blocked. Enforcement depends on the protected action integration being enabled.</p></div>
         <button class="refresh-btn" type="button" onclick="loadMotherBrain()">Refresh</button></div>
       <p id="mother-message" role="status" aria-live="polite"></p>
       <div id="mother-decisions"></div>
@@ -908,8 +917,16 @@ button:disabled{cursor:not-allowed;opacity:.6}
     </div>
     <!-- Embedded agent topology -->
     <section class="ledger topology-page" id="view-topology-live" style="display:none" aria-label="Agent topology">
-      <div class="topology-page-heading"><div><h2>Agent topology</h2><p>Explore agents, sessions, and their connections. Select a node to inspect it.</p></div><button type="button" class="refresh-btn" onclick="refreshTopologyEmbed()">↻ Refresh topology</button></div>
-      <iframe id="topology-frame" title="Interactive agent topology" loading="lazy"></iframe>
+      <div class="tbl-head-row"><div><h2>Agent topology</h2><p class="kpi-sub">Explore agents and the sessions they own or start.</p></div><button type="button" class="refresh-btn" onclick="loadWorkspaceTopology()">Refresh topology</button></div>
+      <p id="workspace-topology-message" role="status" aria-live="polite"></p>
+      <div id="workspace-topology"></div>
+      <button class="refresh-btn" type="button" onclick="switchView('settings')">Workspace settings</button>
+    </section>
+    <section class="ledger" id="view-policies" style="display:none" aria-labelledby="policies-title">
+      <div class="tbl-head-row"><div><h2 id="policies-title">Workspace policies</h2><p class="kpi-sub">Review active rules that govern agent outputs.</p></div><button class="refresh-btn" type="button" onclick="loadWorkspacePolicies()">Refresh policies</button></div>
+      <p id="workspace-policies-message" role="status" aria-live="polite"></p>
+      <div id="workspace-policies"></div>
+      <button class="refresh-btn" type="button" onclick="switchView('settings')">Workspace settings</button>
     </section>
     <!-- GRAPH EXPLORER VIEW (Phase 18) -->
     <div id="view-graph" style="display:none">
@@ -1432,25 +1449,26 @@ const SECTION_PAGES={
   overview:[['home','Home']],
   monitor:[['agents','Observed agents'],['topology-live','Agent connections'],['analytics','Analytics'],['circuit-breaker','Emergency stop']],
   investigate:[['ledger','Activity history'],['traces','Request journeys']],
-  governance:[['compliance','Compliance'],['graph','Compliance map'],['evaluations','Safety tests'],['governance','Approved agents'],['mother','Mother Brain']],
+  governance:[['compliance','Compliance'],['graph','Compliance map'],['evaluations','Safety tests'],['governance','Approved agents'],['policies','Policies'],['mother','Mother Brain']],
   settings:[['settings','Configuration']]
 };
-const VIEW_LOADERS={'home':()=>loadHome(),'traces':()=>loadTraces(),'agents':()=>{if(!lastTopology)loadAgents();},'analytics':()=>{if(!lastDrift)loadAnalytics();},'circuit-breaker':()=>loadCircuitBreaker(),'compliance':()=>{if(!lastDeadlines)loadCompliance();},'settings':()=>{if(!lastHealth)loadSettings();},'evaluations':()=>loadEvaluations(),'governance':()=>loadGovernance(),'mother':()=>loadMotherBrain(),'topology-live':()=>{const frame=document.getElementById('topology-frame');if(frame&&!frame.dataset.loaded){frame.dataset.loaded='true';frame.src='topology.html';}},'graph':()=>loadGraph()};
+const VIEW_LOADERS={'home':()=>loadHome(),'traces':()=>loadTraces(),'agents':()=>{if(!lastTopology)loadAgents();},'analytics':()=>{if(!lastDrift)loadAnalytics();},'circuit-breaker':()=>loadCircuitBreaker(),'compliance':()=>{if(!lastDeadlines)loadCompliance();},'settings':()=>{if(!lastHealth)loadSettings();},'evaluations':()=>loadEvaluations(),'governance':()=>loadGovernance(),'mother':()=>loadMotherBrain(),'topology-live':()=>loadWorkspaceTopology(),'policies':()=>loadWorkspacePolicies(),'graph':()=>loadGraph()};
 let activeSection='overview';
 function renderSectionNav(section, selected){
  const nav=document.getElementById('section-nav');
  nav.innerHTML=(SECTION_PAGES[section]||[]).map(([view,label])=>'<button type="button" class="'+(view===selected?'active':'')+'" onclick="switchView(\''+view+'\',\''+section+'\')">'+label+'</button>').join('');
 }
 document.querySelectorAll('.nav-btn[data-section]').forEach(button=>button.addEventListener('click',()=>{const section=button.dataset.section;activeSection=section;const first=(SECTION_PAGES[section]||[])[0];switchView(first[0],section);}));
+document.querySelectorAll('.nav-btn[data-view]').forEach(button=>button.addEventListener('click',()=>switchView(button.dataset.view)));
 renderSectionNav('overview','home');
 function switchView(view,section){
  const parent=section||Object.keys(SECTION_PAGES).find(key=>SECTION_PAGES[key].some(item=>item[0]===view))||activeSection;
  activeSection=parent;
- document.querySelectorAll('.nav-btn[data-section]').forEach(button=>button.classList.toggle('active',button.dataset.section===parent));
- document.querySelectorAll('.nav-btn[data-view]').forEach(button=>button.classList.remove('active'));
+ document.querySelectorAll('.nav-btn[data-section]').forEach(button=>button.classList.toggle('active',button.dataset.section===parent&&!document.querySelector('.nav-btn[data-view="'+view+'"]')));
+ document.querySelectorAll('.nav-btn[data-view]').forEach(button=>button.classList.toggle('active',button.dataset.view===view));
  renderSectionNav(parent,view);
  const ledger=document.getElementById('view-ledger');if(ledger)ledger.dataset.ledgerMode=view==='ledger'?'events':'overview';
- ['home','ledger','traces','agents','topology-live','analytics','circuit-breaker','compliance','settings','evaluations','governance','mother','graph'].forEach(name=>{const element=document.getElementById('view-'+name);if(element)element.style.display=name===view?'':'none';});
+ ['home','ledger','traces','agents','topology-live','analytics','circuit-breaker','compliance','settings','evaluations','governance','mother','policies','graph'].forEach(name=>{const element=document.getElementById('view-'+name);if(element)element.style.display=name===view?'':'none';});
  closeInv();
  if(VIEW_LOADERS[view])VIEW_LOADERS[view]();
  
