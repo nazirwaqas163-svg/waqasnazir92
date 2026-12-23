@@ -44,8 +44,11 @@ from webhook_engine import fire_webhooks
 from incident_report import assemble_evidence_package, render_incident_pdf
 from trace_ingestion import normalize_span
 from evaluation_service import SUPPORTED_EVALUATORS, evaluate_case
+from governance_gate import decide, arguments_digest, canonical_arguments
+from agent_credentials import issue_token, verify_token
 
 APP_NAME = "pulse-proxy"
+AGENT_TOKEN_SECRET = os.getenv("PULSE_AGENT_TOKEN_SECRET", "")
 logger = logging.getLogger(__name__)
 SYNTHESIS_ENABLED = os.getenv("PULSE_SYNTHESIS_ENABLED", "true").lower() in {"1", "true", "yes"}
 SHADOW_MODE = os.getenv("PULSE_SHADOW_MODE", "false").lower() in {"1", "true", "yes"}
@@ -284,6 +287,38 @@ async def protect_sensitive_routes(request: Request, call_next):
     if request.method == "OPTIONS":
         return await call_next(request)
     path = request.url.path
+    if request.headers.get("x-admin-api-key"):
+        try:
+            scoped = _admin_principal(request)
+            if scoped.get("org_id"):
+                method = request.method
+                if path == "/admin/whoami" and method == "GET":
+                    pass
+                else:
+                    query_allowed = (
+                        method == "GET" and path in {"/org/policies", "/webhooks", "/webhooks/deliveries", "/agents/isolated"}
+                    ) or (method == "DELETE" and bool(re.fullmatch(r"/(?:org/policies|webhooks)/[^/]+", path)))
+                    body_allowed = (
+                        method == "POST" and (
+                            path in {"/org/policies", "/webhooks", "/admin/agent-tokens"}
+                            or bool(re.fullmatch(r"/agents/[^/]+/(?:isolate|release)", path))
+                            or bool(re.fullmatch(r"/admin/registry/[^/]+/[^/]+/review", path))
+                        )
+                    )
+                    if query_allowed:
+                        target_org = request.query_params.get("org_id")
+                    elif body_allowed:
+                        try:
+                            body = await request.json()
+                            target_org = body.get("org_id") if isinstance(body, dict) else None
+                        except ValueError:
+                            target_org = None
+                    else:
+                        target_org = None
+                    if target_org != scoped["org_id"]:
+                        raise HTTPException(status_code=403, detail="Dashboard key is not authorized for this resource")
+        except HTTPException as exc:
+            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
     protected = path in _ADMIN_PROTECTED_EXACT_PATHS
     protected = protected or path.startswith(("/agents/", "/replay/"))
     protected = protected or (path.startswith("/legal-hold/") and not path.endswith("/view"))
@@ -553,6 +588,14 @@ class CircuitBreakerCloseRequest(BaseModel):
     reason: str = Field(default="Manual reset from dashboard")
     bdi_score: float = Field(default=0.0, ge=0.0, le=1.0)
     entropy: float = Field(default=0.0, ge=0.0, le=1.0)
+
+class AuthorizationRequest(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=200)
+    agent_version: str = Field(min_length=1, max_length=100)
+    operation: str = Field(min_length=1, max_length=50)
+    tool_name: str = Field(min_length=1, max_length=200, pattern=r"^[A-Za-z0-9_.-]+$")
+    arguments: Dict[str, Any]
+
 
 class InterceptRequest(BaseModel):
     agent_id: str
@@ -1481,8 +1524,17 @@ def pulse_bdi() -> Dict[str, Any]:
 
 @app.post("/v1/chat/completions")
 async def chat_completions(payload: ChatProxyRequest, request: Request):
-    # The proxy uses a server-side upstream credential, so callers must belong to a known org.
+    # Authorize the upstream invocation before contacting the model provider.
     await get_org_from_api_key(request)
+    agent_id = request.headers.get("x-agent-id", "")
+    agent_version = request.headers.get("x-agent-version", "")
+    if not agent_id or not agent_version:
+        raise HTTPException(status_code=401, detail="Agent identity and version headers are required")
+    authorization = AuthorizationRequest(
+        agent_id=agent_id, agent_version=agent_version, operation="QUERY",
+        tool_name="model.chat", arguments=payload.model_dump(exclude_none=True),
+    )
+    await authorize_action(authorization, request)
     extra_fields = _extra_payload_fields(payload)
     if extra_fields.get("operation") is not None:
         _enforce_policy(str(extra_fields["operation"]), agent_id=_agent_id(payload, request))
@@ -1542,6 +1594,76 @@ async def chat_completions(payload: ChatProxyRequest, request: Request):
     await _insert_audit_log(payload, request, pulse, response_json)
     return JSONResponse(response_json)
 
+class AgentTokenRequest(BaseModel):
+    org_id: str = Field(min_length=1, max_length=256)
+    agent_id: str = Field(min_length=1, max_length=200)
+    agent_version: str = Field(min_length=1, max_length=100)
+    ttl_seconds: int = Field(default=3600, ge=60, le=86400)
+
+
+@app.post("/admin/agent-tokens")
+async def create_agent_token(payload: AgentTokenRequest, admin: Dict[str, str] = Depends(require_admin)):
+    if admin.get("org_id") and admin["org_id"] != payload.org_id:
+        raise HTTPException(status_code=403, detail="Organization scope mismatch")
+    try:
+        version = await supabase_audit_client.get_agent_governance_version(
+            org_id=payload.org_id, agent_id=payload.agent_id, agent_version=payload.agent_version
+        )
+        if not version or version.get("approval_status") != "approved":
+            raise HTTPException(status_code=403, detail="Agent version is not approved")
+        token = issue_token(AGENT_TOKEN_SECRET, org_id=payload.org_id, agent_id=payload.agent_id,
+                            agent_version=payload.agent_version, ttl=payload.ttl_seconds)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail="Agent credential service unavailable") from exc
+    return {"token": token, "expires_in": payload.ttl_seconds}
+
+
+@app.post("/v1/authorize")
+async def authorize_action(payload: AuthorizationRequest, request: Request) -> Dict[str, Any]:
+    """Authorize a tool action before the caller executes it."""
+    org_id = await get_org_id_for_request(request)
+    if len(AGENT_TOKEN_SECRET.encode()) < 32:
+        raise HTTPException(status_code=503, detail="Agent credential service unavailable")
+    if not verify_token(AGENT_TOKEN_SECRET, request.headers.get("x-agent-token", ""),
+                        org_id=org_id, agent_id=payload.agent_id, agent_version=payload.agent_version):
+        raise HTTPException(status_code=401, detail="A valid agent token is required")
+    if org_id == "demo-org" or not (
+        PULSE_DURABLE_ISOLATION_ENABLED and PULSE_DURABLE_CIRCUIT_BREAKER_ENABLED
+    ) or SHADOW_MODE:
+        raise HTTPException(status_code=503, detail="Protected authorization requires durable controls and enforcement mode")
+    try:
+        encoded = canonical_arguments(payload.arguments).encode("utf-8")
+        digest = arguments_digest(payload.arguments)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail="Arguments must be valid JSON") from exc
+    if len(encoded) > 65536:
+        raise HTTPException(status_code=413, detail="Arguments exceed 64 KB")
+    try:
+        status, reason = await decide(
+            org_id=org_id, agent_id=payload.agent_id, agent_version=payload.agent_version,
+            operation=payload.operation, tool_name=payload.tool_name,
+            arguments=payload.arguments, storage=supabase_audit_client,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail="Authorization storage is unavailable") from exc
+    request_id = str(uuid.uuid4())
+    try:
+        recorded = await supabase_audit_client.insert_ai_event(
+            event_id=request_id, timestamp=datetime.now(timezone.utc).isoformat(),
+            agent_id=payload.agent_id,
+            action=f"authorize:{payload.agent_version}:{payload.operation.strip().upper()}:{payload.tool_name}",
+            input_text=f"sha256:{digest}", output_text=reason, bdi_score=None,
+            policy_result="allowed" if status == 200 else "blocked", org_id=org_id,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Authorization audit is unavailable") from exc
+    if not recorded:
+        raise HTTPException(status_code=503, detail="Authorization audit is unavailable")
+    if status != 200:
+        raise HTTPException(status_code=status, detail={"reason": reason, "request_id": request_id})
+    return {"allowed": True, "request_id": request_id, "arguments_sha256": digest}
+
+
 @app.post("/intercept")
 async def intercept(payload: InterceptRequest, request: Request) -> Dict[str, Any]:
     """SDK hook: record agent input/output and apply circuit-breaker governance.
@@ -1595,7 +1717,7 @@ async def intercept(payload: InterceptRequest, request: Request) -> Dict[str, An
         output_text=payload.output_text,
     )
     drift_result = drift_engine.record_turn(
-        session_id=payload.session_id,
+        session_id=json.dumps([org_id, payload.agent_id, payload.session_id], separators=(",", ":")),
         input_text=payload.input_text,
         output_text=payload.output_text,
     )
@@ -1638,7 +1760,15 @@ async def intercept(payload: InterceptRequest, request: Request) -> Dict[str, An
             )
         )
 
-    is_registered = await _is_agent_registered(payload.agent_id)
+    is_registered = False
+    if payload.agent_version:
+        try:
+            registered_version = await supabase_audit_client.get_agent_governance_version(
+                org_id=org_id, agent_id=payload.agent_id, agent_version=payload.agent_version
+            )
+            is_registered = registered_version is not None
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail="Agent registry is unavailable") from exc
     unregistered = 0.0 if is_registered else 1.0
     has_parent = bool(payload.parent_session_id and payload.parent_session_id.strip())
     unauthorized_spawn = 0.0 if has_parent else 1.0

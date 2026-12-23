@@ -22,7 +22,10 @@ Phase 6 Stage 4 — PulseResult helper:
 
 from __future__ import annotations
 
+import asyncio
 import functools
+import hashlib
+import inspect
 import json
 import logging
 import uuid
@@ -53,11 +56,13 @@ class PulseCircuitTrippedException(Exception):
 
 
 class PulseGuard:
-    def __init__(self, base_url: str, agent_id: str, fail_open: bool = False, api_key: Optional[str] = None) -> None:
+    def __init__(self, base_url: str, agent_id: str, fail_open: bool = False, api_key: Optional[str] = None, *, agent_version: Optional[str] = None, agent_token: Optional[str] = None) -> None:
         self.base_url = base_url.rstrip("/")
         self.agent_id = agent_id
         self.fail_open = fail_open
         self.api_key = api_key
+        self.agent_version = agent_version
+        self.agent_token = agent_token
         self._session_id: Optional[str] = None
         self._client = httpx.Client(timeout=30.0)
 
@@ -214,6 +219,55 @@ class PulseGuard:
             raise ValueError("Invalid Pulse response") from exc
 
         return PulseResult(payload)
+
+    def authorize(self, operation: str, tool_name: str, arguments: Dict[str, Any]) -> str:
+        """Require an affirmative pre-execution decision, even when fail_open is set."""
+        if not self.agent_version:
+            raise ValueError("agent_version is required for protected actions")
+        canonical = json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        response = self._client.post(
+            f"{self.base_url}/v1/authorize",
+            headers={**self._request_headers(), "x-agent-token": self.agent_token or ""},
+            json={"agent_id": self.agent_id, "agent_version": self.agent_version,
+                  "operation": operation, "tool_name": tool_name, "arguments": arguments},
+        )
+        if response.status_code in {403, 423}:
+            raise PulseCircuitTrippedException(
+                "Action denied", status_code=response.status_code, detail=self._response_detail(response)
+            )
+        response.raise_for_status()
+        try:
+            decision = response.json()
+        except json.JSONDecodeError as exc:
+            raise ValueError("Invalid authorization response") from exc
+        if not isinstance(decision, dict) or decision.get("allowed") is not True or not decision.get("request_id") or decision.get("arguments_sha256") != digest:
+            raise ValueError("Invalid or mismatched authorization response")
+        return str(decision["request_id"])
+
+    def authorized(self, operation: str, *, tool_name: Optional[str] = None):
+        """Authorize JSON-compatible arguments before invoking a sync or async tool."""
+        def decorator(func: F) -> F:
+            name = tool_name or func.__name__
+            signature = inspect.signature(func)
+
+            def parameters(args, kwargs):
+                bound = signature.bind(*args, **kwargs)
+                bound.apply_defaults()
+                return {"parameters": dict(bound.arguments)}
+
+            if inspect.iscoroutinefunction(func):
+                @functools.wraps(func)
+                async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+                    await asyncio.to_thread(self.authorize, operation, name, parameters(args, kwargs))
+                    return await func(*args, **kwargs)
+                return async_wrapper  # type: ignore[return-value]
+            @functools.wraps(func)
+            def wrapper(*args: Any, **kwargs: Any) -> Any:
+                self.authorize(operation, name, parameters(args, kwargs))
+                return func(*args, **kwargs)
+            return wrapper  # type: ignore[return-value]
+        return decorator
 
     def watch(self, fn: Optional[F] = None, *, metadata: Optional[Dict[str, Any]] = None) -> F | Callable[[F], F]:
         """Decorator that runs intercept() after the wrapped function completes."""
