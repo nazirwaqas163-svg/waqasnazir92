@@ -196,6 +196,35 @@ class SupabaseAuditClient:
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             raise RuntimeError("Authorization ledger verification unavailable") from exc
 
+    async def list_authorizations(self, *, org_id: str, limit: int, before: int | None = None) -> List[Dict[str, Any]]:
+        """Return tenant-scoped decision summaries without tool arguments."""
+        if not self.configured:
+            raise RuntimeError("Authorization ledger is not configured")
+        params = {"org_id": f"eq.{org_id}", "select": "ledger_sequence,payload,row_hash",
+                  "order": "ledger_sequence.desc", "limit": str(limit)}
+        if before is not None:
+            params["ledger_sequence"] = f"lt.{before}"
+        try:
+            async with httpx.AsyncClient(timeout=SUPABASE_TIMEOUT) as client:
+                response = await client.get(f"{self.url}/rest/v1/authorization_ledger",
+                                            headers=self._headers(), params=params)
+                response.raise_for_status()
+                rows = response.json()
+            if not isinstance(rows, list):
+                raise ValueError("Invalid ledger response")
+            result = []
+            for row in rows:
+                payload = json.loads(row["payload"])
+                if payload.get("org_id") != org_id:
+                    raise ValueError("Ledger organization mismatch")
+                result.append({key: payload.get(key) for key in (
+                    "event_id", "agent_id", "agent_version", "operation", "tool_name",
+                    "status", "reason", "timestamp"
+                )} | {"ledger_sequence": row["ledger_sequence"], "row_hash": row["row_hash"]})
+            return result
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            raise RuntimeError("Authorization history is unavailable") from exc
+
     async def insert_audit_log(
         self,
         *,

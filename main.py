@@ -297,7 +297,7 @@ async def protect_sensitive_routes(request: Request, call_next):
                     pass
                 else:
                     query_allowed = (
-                        method == "GET" and path in {"/org/policies", "/webhooks", "/webhooks/deliveries", "/agents/isolated", "/admin/authorization-ledger/integrity"}
+                        method == "GET" and path in {"/org/policies", "/webhooks", "/webhooks/deliveries", "/agents/isolated", "/admin/authorization-ledger", "/admin/authorization-ledger/integrity"}
                     ) or (method == "DELETE" and bool(re.fullmatch(r"/(?:org/policies|webhooks)/[^/]+", path)))
                     body_allowed = (
                         method == "POST" and (
@@ -1619,6 +1619,22 @@ async def create_agent_token(payload: AgentTokenRequest, admin: Dict[str, str] =
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail="Agent credential service unavailable") from exc
     return {"token": token, "expires_in": payload.ttl_seconds}
+
+
+@app.get("/admin/authorization-ledger")
+async def authorization_history(
+    org_id: str = Query(min_length=1, max_length=256),
+    limit: int = Query(default=50, ge=1, le=200),
+    before: Optional[int] = Query(default=None, ge=1),
+    admin: Dict[str, str] = Depends(require_admin),
+) -> Dict[str, Any]:
+    if admin.get("org_id") and admin["org_id"] != org_id:
+        raise HTTPException(status_code=403, detail="Organization scope mismatch")
+    try:
+        rows = await supabase_audit_client.list_authorizations(org_id=org_id, limit=limit, before=before)
+        return {"decisions": rows, "next_before": rows[-1]["ledger_sequence"] if len(rows) == limit else None}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail="Authorization history unavailable") from exc
 
 
 @app.get("/admin/authorization-ledger/integrity")
